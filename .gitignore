@@ -1,0 +1,8 @@
+node_modules/
+*.tsbuildinfo
+
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
