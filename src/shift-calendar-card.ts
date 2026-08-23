@@ -41,6 +41,8 @@ export class ShiftCalendarCard extends HTMLElement {
   private _fetchedWindow: string | null = null;
   private _lastEntityStamps: Record<string, string | null> = {};
   private _error: string | null = null;
+  private _loading = false;
+  private _fetchSeq = 0;
 
   static getConfigElement(): HTMLElement {
     return document.createElement("shift-calendar-card-editor");
@@ -117,6 +119,7 @@ export class ShiftCalendarCard extends HTMLElement {
           : persons.filter((p) => p.active);
       } catch {
         this._error = "Personen konnten nicht geladen werden.";
+        this._loading = false;
         this._render();
         return;
       }
@@ -139,6 +142,17 @@ export class ShiftCalendarCard extends HTMLElement {
       this._lastEntityStamps[p.person_id] = state ? state.last_updated : null;
     }
 
+    // Tag this fetch with a sequence number so that an older, still in-flight
+    // request that resolves *after* a newer one (e.g. triggered by a fast
+    // second nav click, or by hass pushing an unrelated state update while a
+    // fetch for the previous window is still pending) can never clobber the
+    // result of the newer request. Without this guard the card can get stuck
+    // permanently on stale/empty data: `_fetchedWindow` already matches the
+    // new window (set above) so no further fetch would ever be triggered.
+    const seq = ++this._fetchSeq;
+    this._loading = true;
+    this._render();
+
     try {
       const results = await Promise.all(
         this._persons.map((p) =>
@@ -152,14 +166,18 @@ export class ShiftCalendarCard extends HTMLElement {
             .catch(() => [] as ShiftEventDto[])
         )
       );
-      this._eventsByPerson = {};
+      if (seq !== this._fetchSeq) return; // superseded by a newer fetch, discard
+      const eventsByPerson: Record<string, ShiftEventDto[]> = {};
       this._persons.forEach((p, idx) => {
-        this._eventsByPerson[p.person_id] = results[idx] || [];
+        eventsByPerson[p.person_id] = results[idx] || [];
       });
+      this._eventsByPerson = eventsByPerson;
       this._error = null;
     } catch {
+      if (seq !== this._fetchSeq) return; // superseded by a newer fetch, discard
       this._error = "Termine konnten nicht geladen werden.";
     }
+    this._loading = false;
     this._render();
   }
 
@@ -199,8 +217,13 @@ export class ShiftCalendarCard extends HTMLElement {
       this._anchor = addDays(this._anchor, direction * this._config.days);
     }
     this._fetchedWindow = null;
-    void this._maybeFetch();
+    // Show a clean loading state for the new week immediately instead of
+    // rendering the still-cached events from the previous window against the
+    // new anchor (mismatched dates -> looked like a flash followed by an
+    // empty card). _maybeFetch() re-renders once the real data has arrived.
+    this._loading = true;
     this._render();
+    void this._maybeFetch();
   }
 
   private _onCellClick(entityId: string): void {
@@ -250,6 +273,7 @@ export class ShiftCalendarCard extends HTMLElement {
         .cell .meta { font-size: 0.85em; opacity: 0.85; }
         .past { opacity: 0.45; }
         .error { color: var(--error-color, red); padding: 8px 0; }
+        .loading { padding: 16px 0; text-align: center; color: var(--secondary-text-color); }
       </style>
     `;
 
@@ -262,7 +286,9 @@ export class ShiftCalendarCard extends HTMLElement {
       })
       .join("");
 
-    const rows = this._persons
+    const rows = this._loading
+      ? `<tr><td class="loading" colspan="${days.length + 1}">Lade…</td></tr>`
+      : this._persons
       .map((person) => {
         const cells = days
           .map((day) => {
