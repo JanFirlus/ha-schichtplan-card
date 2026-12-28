@@ -76,6 +76,12 @@ npm run typecheck
 sync with `dist/shift-calendar-card.js` when changing card behavior —
 esbuild's `build` script regenerates the bundle from it.
 
+### Releasing
+
+Run **Actions → Release → Run workflow** on `main` and pick `patch`, `minor`
+or `major`. The workflow bumps the version, rebuilds `dist/`, commits and tags
+the result, and publishes a GitHub release that HACS offers as an update.
+
 ## License
 
 MIT — see [`LICENSE`](LICENSE).

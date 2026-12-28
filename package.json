@@ -7,7 +7,9 @@
   "scripts": {
     "build": "esbuild src/shift-calendar-card.ts --bundle --format=esm --outfile=dist/shift-calendar-card.js",
     "watch": "npm run build -- --watch",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "version": "node scripts/sync-version.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.23.0",

@@ -436,7 +436,7 @@ export class ShiftCalendarCardEditor extends HTMLElement {
           .map(
             (key) =>
               `<label><input type="checkbox" data-toggle="${key}" ${
-                (this._config as Record<string, unknown>)[key] ? "checked" : ""
+                (this._config as unknown as Record<string, unknown>)[key] ? "checked" : ""
               }/> ${key}</label>`
           )
           .join("")}
