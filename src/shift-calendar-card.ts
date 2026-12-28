@@ -7,7 +7,7 @@
  */
 import type { HomeAssistant, PersonInfo, ShiftCalendarCardConfig, ShiftEventDto } from "./types";
 
-const CARD_VERSION = "1.0.0";
+const CARD_VERSION = "1.0.1";
 /** Minimum pause before events that failed to load are requested again. */
 const RETRY_MS = 30 * 1000;
 const WEEKDAY_LABELS_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];

@@ -1,5 +1,5 @@
 // src/shift-calendar-card.ts
-var CARD_VERSION = "1.0.0";
+var CARD_VERSION = "1.0.1";
 var RETRY_MS = 30 * 1e3;
 var WEEKDAY_LABELS_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 var WEEKDAY_LABELS_EN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
