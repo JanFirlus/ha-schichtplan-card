@@ -8,7 +8,8 @@
 import type { HomeAssistant, PersonInfo, ShiftCalendarCardConfig, ShiftEventDto } from "./types";
 
 const CARD_VERSION = "1.0.0";
-const DAY_MS = 24 * 60 * 60 * 1000;
+/** Minimum pause before events that failed to load are requested again. */
+const RETRY_MS = 30 * 1000;
 const WEEKDAY_LABELS_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 const WEEKDAY_LABELS_EN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -18,8 +19,11 @@ function startOfDay(date: Date): Date {
   return d;
 }
 
+/** Steps calendar days, not 24h blocks: days are 23h/25h long on DST changes. */
 function addDays(date: Date, days: number): Date {
-  return new Date(date.getTime() + days * DAY_MS);
+  const d = new Date(date);
+  d.setDate(d.getDate() + days);
+  return d;
 }
 
 function formatTime(isoString: string): string {
@@ -43,6 +47,8 @@ export class ShiftCalendarCard extends HTMLElement {
   private _error: string | null = null;
   private _loading = false;
   private _fetchSeq = 0;
+  private _failedPersons = new Set<string>();
+  private _retryAt = 0;
 
   static getConfigElement(): HTMLElement {
     return document.createElement("shift-calendar-card-editor");
@@ -88,6 +94,7 @@ export class ShiftCalendarCard extends HTMLElement {
       ...config,
     } as Required<ShiftCalendarCardConfig>;
     this._render();
+    void this._maybeFetch();
   }
 
   set hass(hass: HomeAssistant) {
@@ -125,8 +132,7 @@ export class ShiftCalendarCard extends HTMLElement {
       }
     }
 
-    const start = addDays(this._anchor, -1);
-    const end = addDays(this._anchor, this._config.days + 1);
+    const { start, end } = this._visibleRange();
     const windowKey = `${start.getTime()}-${end.getTime()}`;
 
     const stampsChanged = this._persons.some((p) => {
@@ -135,7 +141,10 @@ export class ShiftCalendarCard extends HTMLElement {
       return this._lastEntityStamps[p.person_id] !== stamp;
     });
 
-    if (this._fetchedWindow === windowKey && !stampsChanged) return;
+    const windowChanged = this._fetchedWindow !== windowKey;
+    const retryDue = this._failedPersons.size > 0 && Date.now() >= this._retryAt;
+    if (!windowChanged && !stampsChanged && !retryDue) return;
+    this._retryAt = Date.now() + RETRY_MS;
     this._fetchedWindow = windowKey;
     for (const p of this._persons) {
       const state = hass.states[p.entity_id];
@@ -150,9 +159,12 @@ export class ShiftCalendarCard extends HTMLElement {
     // permanently on stale/empty data: `_fetchedWindow` already matches the
     // new window (set above) so no further fetch would ever be triggered.
     const seq = ++this._fetchSeq;
-    this._loading = true;
-    this._render();
+    if (windowChanged) {
+      this._loading = true;
+      this._render();
+    }
 
+    const failed = new Set<string>();
     try {
       const results = await Promise.all(
         this._persons.map((p) =>
@@ -163,7 +175,10 @@ export class ShiftCalendarCard extends HTMLElement {
                 start.toISOString()
               )}&end=${encodeURIComponent(end.toISOString())}`
             )
-            .catch(() => [] as ShiftEventDto[])
+            .catch(() => {
+              failed.add(p.person_id);
+              return [] as ShiftEventDto[];
+            })
         )
       );
       if (seq !== this._fetchSeq) return; // superseded by a newer fetch, discard
@@ -172,7 +187,13 @@ export class ShiftCalendarCard extends HTMLElement {
         eventsByPerson[p.person_id] = results[idx] || [];
       });
       this._eventsByPerson = eventsByPerson;
-      this._error = null;
+      this._failedPersons = failed;
+      this._error = failed.size
+        ? `Termine konnten nicht geladen werden: ${this._persons
+            .filter((p) => failed.has(p.person_id))
+            .map((p) => p.person_name)
+            .join(", ")}`
+        : null;
     } catch {
       if (seq !== this._fetchSeq) return; // superseded by a newer fetch, discard
       this._error = "Termine konnten nicht geladen werden.";
@@ -181,17 +202,21 @@ export class ShiftCalendarCard extends HTMLElement {
     this._render();
   }
 
+  /** Displayed period, `end` exclusive. Fetching and rendering must both use it. */
+  private _visibleRange(): { start: Date; end: Date } {
+    const startOffset = this._config.start_of_week === "sunday" ? 0 : 1;
+    let start = this._anchor;
+    if (this._config.days >= 7) {
+      start = addDays(start, -((start.getDay() - startOffset + 7) % 7));
+    }
+    return { start, end: addDays(start, this._config.days) };
+  }
+
   private _visibleDays(): Date[] {
     const days: Date[] = [];
-    const startOffset = this._config.start_of_week === "sunday" ? 0 : 1;
-    let cursor = this._anchor;
-    if (this._config.days >= 7) {
-      const jsDay = cursor.getDay();
-      const diff = (jsDay - startOffset + 7) % 7;
-      cursor = addDays(cursor, -diff);
-    }
+    const { start } = this._visibleRange();
     for (let i = 0; i < this._config.days; i++) {
-      const day = addDays(cursor, i);
+      const day = addDays(start, i);
       const jsDay = day.getDay();
       const isWeekend = jsDay === 0 || jsDay === 6;
       if (!this._config.show_weekends && isWeekend) continue;
@@ -202,7 +227,7 @@ export class ShiftCalendarCard extends HTMLElement {
 
   private _eventsOnDay(personId: string, day: Date): ShiftEventDto[] {
     const dayStart = startOfDay(day).getTime();
-    const dayEnd = dayStart + DAY_MS;
+    const dayEnd = addDays(startOfDay(day), 1).getTime();
     return (this._eventsByPerson[personId] || []).filter((event) => {
       const start = new Date(event.start).getTime();
       const end = new Date(event.end).getTime();
@@ -297,6 +322,12 @@ export class ShiftCalendarCard extends HTMLElement {
             );
             const isToday = startOfDay(day).getTime() === today;
             const isPast = this._config.hide_past_days && startOfDay(day).getTime() < today;
+
+            if (this._failedPersons.has(person.person_id)) {
+              return `<td class="${isToday ? "today-col" : ""} ${isPast ? "past" : ""}">
+                <div class="cell empty">?</div>
+              </td>`;
+            }
 
             if (!events.length) {
               if (!this._config.show_empty_days) return `<td class="${isToday ? "today-col" : ""}"></td>`;
@@ -436,7 +467,7 @@ export class ShiftCalendarCardEditor extends HTMLElement {
           .map(
             (key) =>
               `<label><input type="checkbox" data-toggle="${key}" ${
-                (this._config as Record<string, unknown>)[key] ? "checked" : ""
+                (this._config as unknown as Record<string, unknown>)[key] ? "checked" : ""
               }/> ${key}</label>`
           )
           .join("")}
