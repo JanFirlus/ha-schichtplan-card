@@ -266,3 +266,25 @@ test("options left empty fall back to their defaults", async () => {
   const card = await mount("2026-12-29T12:00", makeHass({}), { days: null, start_of_week: null, persons: undefined });
   assert.equal(headers(card).length, 7);
 });
+
+test("the editor reports changes and writes no untouched defaults", async () => {
+  const editor = new (registry.get("shift2family-card-editor"))();
+  const form = { addEventListener: (_type, listener) => (form.report = (value) => listener({ detail: { value } })) };
+  editor.attachShadow = () => (editor.shadowRoot = { querySelector: (name) => (name === "ha-form" ? form : {}) });
+  const configs = [];
+  editor.dispatchEvent = (event) => configs.push(event.detail.config);
+  editor.setConfig({ type: "custom:shift2family-card", source: "app" });
+  editor.hass = makeAppHass(PLAN);
+  await flush();
+  const change = (values) => {
+    // ha-form replaces its own data before it fires the event
+    form.data = { ...form.data, ...values };
+    form.report(form.data);
+  };
+  change({ compact: true });
+  change({ source: undefined });
+  assert.deepEqual(configs, [
+    { type: "custom:shift2family-card", source: "app", compact: true },
+    { type: "custom:shift2family-card", compact: true },
+  ]);
+});

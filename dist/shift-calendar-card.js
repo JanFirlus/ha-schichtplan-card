@@ -407,6 +407,8 @@ function createEditor(defaults) {
     _form;
     _sources = [];
     _loadedFor = "";
+    /** What the form was given. The form replaces its own `data` before it reports a change. */
+    _data = {};
     setConfig(config) {
       this._config = config;
       this._update();
@@ -426,7 +428,8 @@ function createEditor(defaults) {
       }
       const t = stringsFor(this._hass);
       this._form.hass = this._hass;
-      this._form.data = { ...defaults, title: t.title, source: this._source(), ...this._config };
+      this._data = { ...defaults, title: t.title, source: this._source(), ...this._config };
+      this._form.data = this._data;
       this._form.schema = this._schema(t);
       this._form.computeLabel = (field) => field.label;
       this.shadowRoot.querySelector(".tiles").innerHTML = this._sources.map((s) => guideTile(s, t, this._hass.user?.is_admin ?? false, true)).join("");
@@ -470,8 +473,7 @@ function createEditor(defaults) {
     }
     /** Keeps the YAML short: untouched defaults and cleared fields are not written. */
     _changed(value) {
-      const before = this._form.data;
-      const changed = Object.entries(value).filter(([key, v]) => key in this._config || v !== before[key]);
+      const changed = Object.entries(value).filter(([key, v]) => key in this._config || v !== this._data[key]);
       const config = { ...this._config, ...Object.fromEntries(changed) };
       this._config = Object.fromEntries(Object.entries(config).filter(([, v]) => v !== void 0));
       this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: this._config }, bubbles: true, composed: true }));

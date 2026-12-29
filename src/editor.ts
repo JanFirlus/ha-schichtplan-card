@@ -24,6 +24,8 @@ export function createEditor(defaults: Partial<CardConfig>): typeof HTMLElement 
     private _form?: FormElement;
     private _sources: SourceResult[] = [];
     private _loadedFor = "";
+    /** What the form was given. The form replaces its own `data` before it reports a change. */
+    private _data: Record<string, unknown> = {};
 
     setConfig(config: CardConfig): void {
       this._config = config;
@@ -46,7 +48,8 @@ export function createEditor(defaults: Partial<CardConfig>): typeof HTMLElement 
       }
       const t = stringsFor(this._hass);
       this._form.hass = this._hass;
-      this._form.data = { ...defaults, title: t.title, source: this._source(), ...this._config };
+      this._data = { ...defaults, title: t.title, source: this._source(), ...this._config };
+      this._form.data = this._data;
       this._form.schema = this._schema(t);
       this._form.computeLabel = (field: { label: string }) => field.label;
       this.shadowRoot!.querySelector(".tiles")!.innerHTML = this._sources
@@ -99,8 +102,7 @@ export function createEditor(defaults: Partial<CardConfig>): typeof HTMLElement 
 
     /** Keeps the YAML short: untouched defaults and cleared fields are not written. */
     private _changed(value: CardConfig): void {
-      const before = this._form!.data as Record<string, unknown>;
-      const changed = Object.entries(value).filter(([key, v]) => key in this._config! || v !== before[key]);
+      const changed = Object.entries(value).filter(([key, v]) => key in this._config! || v !== this._data[key]);
       const config = { ...this._config!, ...Object.fromEntries(changed) };
       this._config = Object.fromEntries(Object.entries(config).filter(([, v]) => v !== undefined)) as unknown as CardConfig;
       this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: this._config }, bubbles: true, composed: true }));
