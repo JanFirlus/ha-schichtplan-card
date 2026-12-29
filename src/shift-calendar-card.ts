@@ -1,70 +1,116 @@
 /**
- * TypeScript source for shift-calendar-card.
- *
- * Build with `npm run build` (esbuild) to produce dist/shift-calendar-card.js.
- * The shipped dist/ file is the maintained build output; keep this source in
- * sync when changing behaviour so a future CI build stays reproducible.
+ * Shift2Family card. Built with `npm run build` (esbuild) into
+ * dist/shift-calendar-card.js; the file name stays because existing
+ * installations reference it as a dashboard resource.
  */
-import type { HomeAssistant, PersonInfo, ShiftCalendarCardConfig, ShiftEventDto } from "./types";
+import { addDays, dayKey, startOfDay } from "./dates";
+import { createEditor } from "./editor";
+import { GUIDE_CSS, guideTile, integrationName } from "./guide";
+import { escapeHtml } from "./html";
+import { LOGO } from "./logo";
+import { loadSource, sourcesOf } from "./sources";
+import { fill, languageOf, stringsFor } from "./strings";
+import type { CardConfig, Entry, HomeAssistant, Person, SourceResult } from "./types";
 
 const CARD_VERSION = "1.0.1";
-/** Minimum pause before events that failed to load are requested again. */
+/** Pause before something that failed or is not set up yet is requested again. */
 const RETRY_MS = 30 * 1000;
-const WEEKDAY_LABELS_DE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
-const WEEKDAY_LABELS_EN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/** Changes further ahead do not touch the state of a calendar entity, so look now and then. */
+const REFRESH_MS = 5 * 60 * 1000;
+/** Shift colors of the app, for entries that bring none. */
+const PALETTE = ["#e6b95c", "#c9713f", "#a23b2a", "#8a4f7d", "#4b5d9b", "#2f7e9e", "#245456", "#4e8b5b", "#93a84c", "#7b8783"];
 
-function startOfDay(date: Date): Date {
-  const d = new Date(date);
-  d.setHours(0, 0, 0, 0);
-  return d;
+const DEFAULTS = {
+  days: 7,
+  start_of_week: "monday",
+  show_weekends: true,
+  show_location: true,
+  show_time: true,
+  show_description: false,
+  show_free_days: true,
+  show_common_free: true,
+  show_empty_days: true,
+  compact: false,
+  hide_past_days: false,
+  click_action: { action: "more-info" },
+} satisfies Partial<CardConfig>;
+
+const EDITOR = "shift2family-card-editor";
+
+/** The same title always gets the same color. */
+function paletteColor(title: string): string {
+  let hash = 0;
+  for (const char of title) hash = (hash * 31 + char.codePointAt(0)!) >>> 0;
+  return PALETTE[hash % PALETTE.length];
 }
 
-/** Steps calendar days, not 24h blocks: days are 23h/25h long on DST changes. */
-function addDays(date: Date, days: number): Date {
-  const d = new Date(date);
-  d.setDate(d.getDate() + days);
-  return d;
-}
-
-function formatTime(isoString: string): string {
-  return new Date(isoString).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-function escapeHtml(text: string | null | undefined): string {
-  const div = document.createElement("div");
-  div.textContent = text ?? "";
-  return div.innerHTML;
-}
+const STYLE = `
+  :host { display: block; }
+  ha-card { padding: 16px; container-type: inline-size; }
+  .header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .header img { width: 40px; height: 40px; flex: none; }
+  .heading { flex: 1; min-width: 0; }
+  .title { font-size: 1.2em; font-weight: 600; line-height: 1.3; color: var(--primary-text-color); }
+  .period { font-size: 0.85em; color: var(--secondary-text-color); }
+  .nav { display: flex; gap: 4px; }
+  .nav button {
+    border: 1px solid var(--divider-color, #c8d4cd); background: none; color: var(--primary-text-color);
+    border-radius: 10px; min-width: 36px; height: 36px; padding: 0 10px; cursor: pointer; font: inherit; font-size: 0.9em;
+  }
+  .nav button:hover { background: var(--secondary-background-color, #e3ebe4); }
+  button:focus-visible, .cell:focus-visible { outline: 2px solid #e6b95c; outline-offset: 1px; }
+  table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+  table + table { margin-top: 12px; border-top: 1px solid var(--divider-color, #c8d4cd); }
+  th, td { text-align: center; padding: 2px; vertical-align: top; }
+  .day { font-weight: 500; color: var(--secondary-text-color); font-size: 0.8em; line-height: 1.35; padding: 4px 0; }
+  .day span { display: block; border-radius: 8px; padding: 3px 0; }
+  .day.today span { background: #123e40; color: #e6b95c; font-weight: 700; }
+  .person { text-align: left; font-weight: 600; font-size: 0.9em; color: var(--primary-text-color); padding: 10px 2px 2px; }
+  .cell {
+    border-radius: 8px; padding: 6px 4px; margin-bottom: 3px; font-size: 0.85em; line-height: 1.3;
+    color: var(--primary-text-color); overflow-wrap: anywhere; hyphens: auto;
+  }
+  .cell[data-entity] { cursor: pointer; }
+  .cell.entry { background: color-mix(in srgb, var(--c) 24%, transparent); border-left: 4px solid var(--c); }
+  .cell.entry.continued { background: none; border-left-style: dotted; }
+  .cell.empty { color: var(--secondary-text-color); }
+  .cell.together { background: #e6b95c; color: #123e40; font-weight: 700; }
+  .name { font-weight: 600; }
+  .meta { font-size: 0.85em; opacity: 0.85; }
+  .meta span { white-space: nowrap; }
+  .past { opacity: 0.45; }
+  .compact .cell { padding: 2px 4px; font-size: 0.75em; }
+  .compact .person { padding-top: 4px; }
+  .error { color: var(--error-color, #a23b2a); padding: 0 0 8px; font-size: 0.9em; }
+  .notice { padding: 16px 0; text-align: center; color: var(--secondary-text-color); }
+  .guide h3 { margin: 0 0 4px; font-size: 1.05em; color: var(--primary-text-color); }
+  .guide p { margin: 0 0 12px; font-size: 0.9em; line-height: 1.45; color: var(--secondary-text-color); }
+  @container (max-width: 520px) {
+    .cell { font-size: 0.72em; padding: 4px 2px 4px 3px; }
+    .cell.entry { border-left-width: 3px; }
+    th, td { padding: 1px; }
+    .place { display: none; }
+  }
+  ${GUIDE_CSS}
+`;
 
 export class ShiftCalendarCard extends HTMLElement {
-  private _config!: Required<ShiftCalendarCardConfig>;
+  private _config!: CardConfig & Required<Omit<CardConfig, "title" | "source" | "highlight_vacation" | "show_shift_type">>;
   private _hassInternal?: HomeAssistant;
   private _anchor = startOfDay(new Date());
-  private _eventsByPerson: Record<string, ShiftEventDto[]> = {};
-  private _persons: PersonInfo[] = [];
+  private _sources: SourceResult[] = [];
   private _fetchedWindow: string | null = null;
-  private _lastEntityStamps: Record<string, string | null> = {};
-  private _error: string | null = null;
-  private _loading = false;
+  private _stamps: Record<string, string | undefined> = {};
+  private _loading = true;
   private _fetchSeq = 0;
-  private _failedPersons = new Set<string>();
-  private _retryAt = 0;
+  private _nextFetch = 0;
 
   static getConfigElement(): HTMLElement {
-    return document.createElement("shift-calendar-card-editor");
+    return document.createElement(EDITOR);
   }
 
-  static getStubConfig(): ShiftCalendarCardConfig {
-    return {
-      type: "custom:shift-calendar-card",
-      title: "Schichtplan",
-      persons: [],
-      days: 7,
-      show_time: true,
-      show_shift_type: true,
-      show_location: true,
-      show_weekends: true,
-    };
+  static getStubConfig(): Partial<CardConfig> {
+    return {};
   }
 
   constructor() {
@@ -72,33 +118,21 @@ export class ShiftCalendarCard extends HTMLElement {
     this.attachShadow({ mode: "open" });
   }
 
-  setConfig(config: ShiftCalendarCardConfig): void {
-    if (!config || !Array.isArray(config.persons)) {
-      throw new Error("shift-calendar-card: 'persons' must be a list of person IDs");
+  setConfig(config: CardConfig): void {
+    if (!config || (config.persons != null && !Array.isArray(config.persons))) {
+      throw new Error("shift2family-card: 'persons' must be a list of person IDs");
     }
-    this._config = {
-      title: "Schichtplan",
-      days: 7,
-      start_of_week: "monday",
-      show_weekends: true,
-      show_location: true,
-      show_time: true,
-      show_shift_type: true,
-      show_description: false,
-      show_free_days: true,
-      show_empty_days: true,
-      compact: false,
-      hide_past_days: false,
-      highlight_vacation: true,
-      click_action: { action: "more-info" },
-      ...config,
-    } as Required<ShiftCalendarCardConfig>;
+    // An option left empty in YAML means its default
+    const set = Object.fromEntries(Object.entries(config).filter(([, value]) => value != null)) as unknown as CardConfig;
+    this._config = { ...DEFAULTS, persons: [], ...set };
     this._render();
     void this._maybeFetch();
   }
 
   set hass(hass: HomeAssistant) {
+    const isFirst = !this._hassInternal;
     this._hassInternal = hass;
+    if (isFirst) this._render(); // now the language is known
     void this._maybeFetch();
   }
 
@@ -114,92 +148,50 @@ export class ShiftCalendarCard extends HTMLElement {
     return this._config?.compact ? 3 : 5;
   }
 
+  getGridOptions(): Record<string, number> {
+    return { columns: 12, min_columns: 6 };
+  }
+
+  private get _persons(): Person[] {
+    return this._sources.flatMap((s) => s.persons);
+  }
+
   private async _maybeFetch(): Promise<void> {
     const hass = this._hassInternal;
     if (!hass || !this._config) return;
 
-    if (!this._persons.length) {
-      try {
-        const persons = await hass.callApi<PersonInfo[]>("GET", "shift_calendar/persons");
-        this._persons = this._config.persons.length
-          ? persons.filter((p) => this._config.persons.includes(p.person_id))
-          : persons.filter((p) => p.active);
-      } catch {
-        this._error = "Personen konnten nicht geladen werden.";
-        this._loading = false;
-        this._render();
-        return;
-      }
-    }
-
     const { start, end } = this._visibleRange();
-    const windowKey = `${start.getTime()}-${end.getTime()}`;
-
-    const stampsChanged = this._persons.some((p) => {
-      const state = hass.states[p.entity_id];
-      const stamp = state ? state.last_updated : null;
-      return this._lastEntityStamps[p.person_id] !== stamp;
-    });
-
+    const sources = sourcesOf(this._config);
+    const windowKey = JSON.stringify([start, end, sources, this._config.persons]);
     const windowChanged = this._fetchedWindow !== windowKey;
-    const retryDue = this._failedPersons.size > 0 && Date.now() >= this._retryAt;
-    if (!windowChanged && !stampsChanged && !retryDue) return;
-    this._retryAt = Date.now() + RETRY_MS;
+    const stampsChanged = Object.entries(this._stamps).some(([id, stamp]) => hass.states[id]?.last_updated !== stamp);
+    if (!windowChanged && !stampsChanged && Date.now() < this._nextFetch) return;
     this._fetchedWindow = windowKey;
-    for (const p of this._persons) {
-      const state = hass.states[p.entity_id];
-      this._lastEntityStamps[p.person_id] = state ? state.last_updated : null;
-    }
+    this._nextFetch = Date.now() + RETRY_MS;
+    // Compare against the states from before the request, so that a change
+    // arriving while it is in flight triggers another one
+    this._stamp(hass);
 
-    // Tag this fetch with a sequence number so that an older, still in-flight
-    // request that resolves *after* a newer one (e.g. triggered by a fast
-    // second nav click, or by hass pushing an unrelated state update while a
-    // fetch for the previous window is still pending) can never clobber the
-    // result of the newer request. Without this guard the card can get stuck
-    // permanently on stale/empty data: `_fetchedWindow` already matches the
-    // new window (set above) so no further fetch would ever be triggered.
+    // An older request that resolves after a newer one must not replace its result.
     const seq = ++this._fetchSeq;
     if (windowChanged) {
       this._loading = true;
       this._render();
     }
+    const results = await Promise.all(sources.map((id) => loadSource(id, hass, start, end, this._config.persons)));
+    if (seq !== this._fetchSeq) return;
 
-    const failed = new Set<string>();
-    try {
-      const results = await Promise.all(
-        this._persons.map((p) =>
-          hass
-            .callApi<ShiftEventDto[]>(
-              "GET",
-              `shift_calendar/${p.person_id}/events?start=${encodeURIComponent(
-                start.toISOString()
-              )}&end=${encodeURIComponent(end.toISOString())}`
-            )
-            .catch(() => {
-              failed.add(p.person_id);
-              return [] as ShiftEventDto[];
-            })
-        )
-      );
-      if (seq !== this._fetchSeq) return; // superseded by a newer fetch, discard
-      const eventsByPerson: Record<string, ShiftEventDto[]> = {};
-      this._persons.forEach((p, idx) => {
-        eventsByPerson[p.person_id] = results[idx] || [];
-      });
-      this._eventsByPerson = eventsByPerson;
-      this._failedPersons = failed;
-      this._error = failed.size
-        ? `Termine konnten nicht geladen werden: ${this._persons
-            .filter((p) => failed.has(p.person_id))
-            .map((p) => p.person_name)
-            .join(", ")}`
-        : null;
-    } catch {
-      if (seq !== this._fetchSeq) return; // superseded by a newer fetch, discard
-      this._error = "Termine konnten nicht geladen werden.";
-    }
+    this._sources = results;
+    this._stamp(hass);
+    const complete = this._persons.length > 0 && results.every((s) => s.status !== "error") && this._persons.every((p) => !p.failed);
+    if (complete) this._nextFetch = Date.now() + REFRESH_MS;
     this._loading = false;
     this._render();
+  }
+
+  private _stamp(hass: HomeAssistant): void {
+    const watched = [...this._persons.map((p) => p.entityId), ...this._sources.map((s) => s.watch)];
+    this._stamps = Object.fromEntries(watched.filter((id) => id !== null).map((id) => [id, hass.states[id]?.last_updated]));
   }
 
   /** Displayed period, `end` exclusive. Fetching and rendering must both use it. */
@@ -212,311 +204,191 @@ export class ShiftCalendarCard extends HTMLElement {
     return { start, end: addDays(start, this._config.days) };
   }
 
-  private _visibleDays(): Date[] {
-    const days: Date[] = [];
+  /** Visible days, one row per week. */
+  private _visibleWeeks(): Date[][] {
+    const weeks: Date[][] = [];
     const { start } = this._visibleRange();
     for (let i = 0; i < this._config.days; i++) {
       const day = addDays(start, i);
-      const jsDay = day.getDay();
-      const isWeekend = jsDay === 0 || jsDay === 6;
-      if (!this._config.show_weekends && isWeekend) continue;
-      days.push(day);
+      if (i % 7 === 0) weeks.push([]);
+      if (this._config.show_weekends || (day.getDay() !== 0 && day.getDay() !== 6)) weeks[weeks.length - 1].push(day);
     }
-    return days;
+    return weeks.filter((week) => week.length);
   }
 
-  private _eventsOnDay(personId: string, day: Date): ShiftEventDto[] {
-    const dayStart = startOfDay(day).getTime();
-    const dayEnd = addDays(startOfDay(day), 1).getTime();
-    return (this._eventsByPerson[personId] || []).filter((event) => {
-      const start = new Date(event.start).getTime();
-      const end = new Date(event.end).getTime();
-      return start < dayEnd && end > dayStart;
-    });
-  }
-
-  private _onNav(direction: number | "today"): void {
-    if (direction === "today") {
-      this._anchor = startOfDay(new Date());
-    } else {
-      this._anchor = addDays(this._anchor, direction * this._config.days);
-    }
+  private _onNav(direction: number): void {
+    // Longer views start on the first day of a week, so only whole weeks can be stepped
+    const step = this._config.days >= 7 ? Math.floor(this._config.days / 7) * 7 : this._config.days;
+    this._anchor = direction ? addDays(this._anchor, direction * step) : startOfDay(new Date());
+    // The cached entries belong to the previous period: show loading until the new ones arrive
     this._fetchedWindow = null;
-    // Show a clean loading state for the new week immediately instead of
-    // rendering the still-cached events from the previous window against the
-    // new anchor (mismatched dates -> looked like a flash followed by an
-    // empty card). _maybeFetch() re-renders once the real data has arrived.
-    this._loading = true;
-    this._render();
     void this._maybeFetch();
   }
 
   private _onCellClick(entityId: string): void {
-    const action = this._config.click_action || { action: "more-info" };
+    const action = this._config.click_action;
     if (action.action === "none") return;
     if (action.action === "navigate" && action.navigation_path) {
       history.pushState(null, "", action.navigation_path);
       window.dispatchEvent(new CustomEvent("location-changed", { bubbles: true, composed: true }));
       return;
     }
-    this.dispatchEvent(
-      new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true })
-    );
+    this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
+  }
+
+  private _formatTime(date: Date): string {
+    const format = this._hassInternal?.locale?.time_format;
+    const hour12 = format === "12" ? true : format === "24" ? false : undefined;
+    const language = format === "system" ? undefined : languageOf(this._hassInternal);
+    return date.toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit", hour12 });
   }
 
   private _render(): void {
     if (!this.shadowRoot || !this._config) return;
+    const t = stringsFor(this._hassInternal);
+    const { start, end } = this._visibleRange();
+    const period = new Intl.DateTimeFormat(languageOf(this._hassInternal), { day: "numeric", month: "short", year: "numeric" });
+    const isReady = this._sources.some((s) => s.status === "ready");
+    const needsSetup = !isReady && this._sources.some((s) => s.status !== "error");
 
-    const days = this._visibleDays();
-    const today = startOfDay(new Date()).getTime();
-    const labels = this._hassInternal?.language === "de" ? WEEKDAY_LABELS_DE : WEEKDAY_LABELS_EN;
-
-    const style = `
-      <style>
-        :host { display: block; }
-        ha-card { padding: 16px; }
-        .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-        .title { font-size: 1.2em; font-weight: 500; color: var(--primary-text-color); }
-        .nav { display: flex; gap: 4px; }
-        .nav button {
-          border: none; background: var(--secondary-background-color, #eee);
-          color: var(--primary-text-color); border-radius: 6px; padding: 4px 10px; cursor: pointer;
-          font-size: 0.9em;
-        }
-        table { border-collapse: collapse; width: 100%; table-layout: fixed; }
-        th, td { text-align: center; padding: ${this._config.compact ? "2px" : "6px"}; vertical-align: top; }
-        th { font-weight: 500; color: var(--secondary-text-color); font-size: 0.85em; }
-        th.today, td.today-col { background: var(--state-icon-active-color, rgba(3,169,244,0.08)); border-radius: 6px; }
-        .person-col { text-align: left; font-weight: 500; color: var(--primary-text-color); white-space: nowrap; }
-        .cell {
-          border-radius: 6px; padding: ${this._config.compact ? "2px 4px" : "6px 4px"};
-          margin: 2px 0; cursor: pointer; font-size: ${this._config.compact ? "0.75em" : "0.85em"};
-          line-height: 1.3;
-        }
-        .cell.empty { color: var(--disabled-text-color); }
-        .cell .name { font-weight: 600; }
-        .cell .meta { font-size: 0.85em; opacity: 0.85; }
-        .past { opacity: 0.45; }
-        .error { color: var(--error-color, red); padding: 8px 0; }
-        .loading { padding: 16px 0; text-align: center; color: var(--secondary-text-color); }
-      </style>
-    `;
-
-    const headerCells = days
-      .map((day) => {
-        const isToday = startOfDay(day).getTime() === today;
-        return `<th class="${isToday ? "today" : ""}">${labels[(day.getDay() + 6) % 7]}<br>${day.getDate()}.${
-          day.getMonth() + 1
-        }.</th>`;
-      })
-      .join("");
-
-    const rows = this._loading
-      ? `<tr><td class="loading" colspan="${days.length + 1}">Lade…</td></tr>`
-      : this._persons
-      .map((person) => {
-        const cells = days
-          .map((day) => {
-            const events = this._eventsOnDay(person.person_id, day).filter(
-              (e) => this._config.show_free_days || e.shift_category !== "free"
-            );
-            const isToday = startOfDay(day).getTime() === today;
-            const isPast = this._config.hide_past_days && startOfDay(day).getTime() < today;
-
-            if (this._failedPersons.has(person.person_id)) {
-              return `<td class="${isToday ? "today-col" : ""} ${isPast ? "past" : ""}">
-                <div class="cell empty">?</div>
-              </td>`;
-            }
-
-            if (!events.length) {
-              if (!this._config.show_empty_days) return `<td class="${isToday ? "today-col" : ""}"></td>`;
-              return `<td class="${isToday ? "today-col" : ""} ${isPast ? "past" : ""}">
-                <div class="cell empty">${this._config.show_free_days ? "Frei" : ""}</div>
-              </td>`;
-            }
-
-            const content = events
-              .map((event) => {
-                const bg = event.color || person.color || "#03a9f4";
-                const parts = [`<div class="name">${escapeHtml(event.shift_name || event.summary)}</div>`];
-                if (this._config.show_time && !event.all_day) {
-                  parts.push(`<div class="meta">${formatTime(event.start)}–${formatTime(event.end)}</div>`);
-                }
-                if (this._config.show_location && event.location) {
-                  parts.push(`<div class="meta">${escapeHtml(event.location)}</div>`);
-                }
-                if (this._config.show_description && event.description) {
-                  parts.push(`<div class="meta">${escapeHtml(event.description)}</div>`);
-                }
-                return `<div class="cell" data-entity="${person.entity_id}" style="background:${bg}22;border-left:3px solid ${bg}">${parts.join(
-                  ""
-                )}</div>`;
-              })
-              .join("");
-
-            return `<td class="${isToday ? "today-col" : ""} ${isPast ? "past" : ""}">${content}</td>`;
-          })
-          .join("");
-        return `<tr><td class="person-col">${escapeHtml(person.person_name)}</td>${cells}</tr>`;
-      })
-      .join("");
+    let body: string;
+    if (this._loading) body = `<div class="notice">${t.loading}</div>`;
+    else if (needsSetup) body = this._guideHtml();
+    else if (isReady && !this._persons.length) body = `<div class="notice">${t.noPersons}</div>`;
+    else body = this._visibleWeeks().map((week) => this._weekHtml(week)).join("");
 
     this.shadowRoot.innerHTML = `
-      ${style}
-      <ha-card>
+      <style>${STYLE}</style>
+      <ha-card lang="${escapeHtml(languageOf(this._hassInternal))}">
         <div class="header">
-          <div class="title">${escapeHtml(this._config.title)}</div>
-          <div class="nav">
-            <button data-nav="-1">&lt;</button>
-            <button data-nav="today">Heute</button>
-            <button data-nav="1">&gt;</button>
+          <img src="${LOGO}" alt="Shift2Family">
+          <div class="heading">
+            <div class="title">${escapeHtml(this._config.title ?? t.title)}</div>
+            ${needsSetup && !this._loading ? "" : `<div class="period">${escapeHtml(period.formatRange(start, addDays(end, -1)))}</div>`}
           </div>
+          ${
+            needsSetup && !this._loading
+              ? ""
+              : `<div class="nav">
+            <button data-nav="-1" aria-label="${t.previous}">‹</button>
+            <button data-nav="0">${t.today}</button>
+            <button data-nav="1" aria-label="${t.next}">›</button>
+          </div>`
+          }
         </div>
-        ${this._error ? `<div class="error">${escapeHtml(this._error)}</div>` : ""}
-        <table>
-          <thead><tr><th></th>${headerCells}</tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
+        ${this._loading ? "" : this._errors().map((e) => `<div class="error">${escapeHtml(e)}</div>`).join("")}
+        <div class="${this._config.compact ? "compact" : ""}">${body}</div>
       </ha-card>
     `;
 
     this.shadowRoot.querySelectorAll<HTMLButtonElement>("[data-nav]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const value = button.getAttribute("data-nav");
-        this._onNav(value === "today" ? "today" : parseInt(value || "0", 10));
-      });
+      button.addEventListener("click", () => this._onNav(Number(button.dataset.nav)));
     });
     this.shadowRoot.querySelectorAll<HTMLElement>(".cell[data-entity]").forEach((cell) => {
-      cell.addEventListener("click", () => this._onCellClick(cell.getAttribute("data-entity") || ""));
-    });
-  }
-}
-
-export class ShiftCalendarCardEditor extends HTMLElement {
-  private _config: ShiftCalendarCardConfig | undefined;
-  private _hassInternal?: HomeAssistant;
-
-  setConfig(config: ShiftCalendarCardConfig): void {
-    this._config = { ...config };
-    this._render();
-  }
-
-  set hass(hass: HomeAssistant) {
-    this._hassInternal = hass;
-    this._render();
-  }
-
-  private _availablePersons(): { person_id: string; name: string }[] {
-    if (!this._hassInternal) return [];
-    return Object.keys(this._hassInternal.states)
-      .filter((entityId) => entityId.startsWith("calendar.schichtplan_"))
-      .map((entityId) => ({
-        person_id: entityId.replace("calendar.schichtplan_", ""),
-        name:
-          (this._hassInternal!.states[entityId].attributes.friendly_name as string | undefined) ||
-          entityId,
-      }));
-  }
-
-  private _emit(): void {
-    this.dispatchEvent(
-      new CustomEvent("config-changed", { detail: { config: this._config }, bubbles: true, composed: true })
-    );
-  }
-
-  private _render(): void {
-    if (!this.shadowRoot) this.attachShadow({ mode: "open" });
-    if (!this._config || !this.shadowRoot) return;
-    const persons = this._availablePersons();
-    const selected = new Set(this._config.persons || []);
-
-    this.shadowRoot.innerHTML = `
-      <style>
-        .row { margin: 8px 0; display: flex; flex-direction: column; gap: 4px; }
-        label { font-size: 0.9em; color: var(--primary-text-color); }
-        input[type="text"], input[type="number"] { padding: 6px; border-radius: 4px; border: 1px solid var(--divider-color, #ccc); }
-        .checks { display: flex; flex-wrap: wrap; gap: 8px; }
-        .checks label { display: flex; align-items: center; gap: 4px; font-size: 0.9em; }
-      </style>
-      <div class="row">
-        <label>Titel</label>
-        <input type="text" id="title" value="${escapeHtml(this._config.title || "")}" />
-      </div>
-      <div class="row">
-        <label>Personen</label>
-        <div class="checks">
-          ${
-            persons
-              .map(
-                (p) =>
-                  `<label><input type="checkbox" data-person="${p.person_id}" ${
-                    selected.has(p.person_id) ? "checked" : ""
-                  }/> ${escapeHtml(p.name)}</label>`
-              )
-              .join("") || "<em>Keine Personen gefunden</em>"
-          }
-        </div>
-      </div>
-      <div class="row">
-        <label>Anzahl Tage</label>
-        <input type="number" id="days" min="1" max="31" value="${this._config.days ?? 7}" />
-      </div>
-      <div class="row checks">
-        ${["show_weekends", "show_location", "show_time", "show_shift_type", "show_description", "compact"]
-          .map(
-            (key) =>
-              `<label><input type="checkbox" data-toggle="${key}" ${
-                (this._config as unknown as Record<string, unknown>)[key] ? "checked" : ""
-              }/> ${key}</label>`
-          )
-          .join("")}
-      </div>
-    `;
-
-    this.shadowRoot.getElementById("title")!.addEventListener("change", (e) => {
-      this._config = { ...this._config!, title: (e.target as HTMLInputElement).value };
-      this._emit();
-    });
-    this.shadowRoot.getElementById("days")!.addEventListener("change", (e) => {
-      this._config = { ...this._config!, days: parseInt((e.target as HTMLInputElement).value, 10) || 7 };
-      this._emit();
-    });
-    this.shadowRoot.querySelectorAll<HTMLInputElement>("[data-person]").forEach((el) => {
-      el.addEventListener("change", () => {
-        const set = new Set(this._config!.persons || []);
-        const id = el.getAttribute("data-person")!;
-        if (el.checked) set.add(id);
-        else set.delete(id);
-        this._config = { ...this._config!, persons: Array.from(set) };
-        this._emit();
-      });
-    });
-    this.shadowRoot.querySelectorAll<HTMLInputElement>("[data-toggle]").forEach((el) => {
-      el.addEventListener("change", () => {
-        const key = el.getAttribute("data-toggle")!;
-        this._config = { ...this._config!, [key]: el.checked };
-        this._emit();
+      const open = () => this._onCellClick(cell.dataset.entity!);
+      cell.addEventListener("click", open);
+      cell.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        open();
       });
     });
   }
+
+  private _errors(): string[] {
+    const t = stringsFor(this._hassInternal);
+    const failed = this._persons.filter((p) => p.failed).map((p) => p.name);
+    return [
+      ...this._sources.filter((s) => s.status === "error").map((s) => fill(t.sourceFailed, { source: integrationName(s.id) })),
+      ...(failed.length ? [fill(t.loadFailed, { names: failed.join(", ") })] : []),
+    ];
+  }
+
+  private _guideHtml(): string {
+    const t = stringsFor(this._hassInternal);
+    const isAdmin = this._hassInternal?.user?.is_admin ?? false;
+    // Once one source is on its way, the other one is no longer a question
+    const waiting = this._sources.filter((s) => s.status === "waiting");
+    const tiles = (waiting.length ? waiting : this._sources).map((s) => guideTile(s, t, isAdmin)).join("");
+    const intro = waiting.length || this._sources.length === 1 ? "" : `<h3>${t.guideTitle}</h3><p>${t.guideText}</p>`;
+    return `<div class="guide">${intro}${isAdmin ? "" : `<p>${t.adminOnly}</p>`}<div class="tiles">${tiles}</div></div>`;
+  }
+
+  private _weekHtml(week: Date[]): string {
+    const t = stringsFor(this._hassInternal);
+    const language = languageOf(this._hassInternal);
+    const weekday = new Intl.DateTimeFormat(language, { weekday: "short" });
+    const date = new Intl.DateTimeFormat(language, { day: "numeric", month: "numeric" });
+    const today = dayKey(new Date());
+
+    const head = week
+      .map((day) => `<th class="day${dayKey(day) === today ? " today" : ""}"><span>${weekday.format(day)}<br>${date.format(day)}</span></th>`)
+      .join("");
+    const row = (name: string, cell: (day: Date) => string) =>
+      `<tr><th class="person" colspan="${week.length}">${escapeHtml(name)}</th></tr><tr>${week
+        .map((day) => `<td class="${this._config.hide_past_days && dayKey(day) < today ? "past" : ""}">${cell(day)}</td>`)
+        .join("")}</tr>`;
+
+    const common = new Set(this._sources.flatMap((s) => [...(s.commonFree ?? [])]));
+    const together =
+      this._config.show_common_free && week.some((day) => common.has(dayKey(day)))
+        ? row(t.commonFree, (day) => (common.has(dayKey(day)) ? `<div class="cell together" title="${t.commonFree}">✓</div>` : ""))
+        : "";
+
+    return `<table>
+      <thead><tr>${head}</tr></thead>
+      <tbody>${this._persons.map((p) => row(p.name, (day) => this._dayHtml(p, day))).join("")}${together}</tbody>
+    </table>`;
+  }
+
+  private _dayHtml(person: Person, day: Date): string {
+    const empty = (text: string) => `<div class="cell empty">${text}</div>`;
+    if (person.failed) return empty("?");
+    const next = addDays(day, 1);
+    const entries = person.entries.filter((e) => e.start < next && e.end > day);
+    const visible = entries.filter((e) => this._config.show_free_days || !e.free);
+    if (visible.length) return visible.map((e) => this._entryHtml(person, e, day)).join("");
+    if (!this._config.show_empty_days) return "";
+    const isFree = entries.length > 0 || !person.freeDays || person.freeDays.has(dayKey(day));
+    if (!isFree) return empty("–");
+    return empty(this._config.show_free_days ? stringsFor(this._hassInternal).free : "");
+  }
+
+  private _entryHtml(person: Person, entry: Entry, day: Date): string {
+    // Second day of a night shift: only its end matters there
+    const continued = !entry.allDay && entry.start < day;
+    const parts = [`<div class="name">${escapeHtml(entry.title)}</div>`];
+    if (this._config.show_time && !entry.allDay) {
+      const from = continued ? "" : `<span>${this._formatTime(entry.start)}</span>`;
+      parts.push(`<div class="meta">${from}<wbr><span>–${this._formatTime(entry.end)}</span></div>`);
+    }
+    if (this._config.show_location && entry.location) parts.push(`<div class="meta place">${escapeHtml(entry.location)}</div>`);
+    if (this._config.show_description && entry.description) parts.push(`<div class="meta">${escapeHtml(entry.description)}</div>`);
+
+    const color = [entry.color, person.color].find((c) => c && /^#?[\w]+$/.test(c)) ?? paletteColor(entry.title);
+    const target = person.entityId ? `data-entity="${escapeHtml(person.entityId)}" role="button" tabindex="0"` : "";
+    return `<div class="cell entry${continued ? " continued" : ""}" ${target} style="--c:${color}">${parts.join("")}</div>`;
+  }
 }
 
+/** Custom elements need a class of their own per name. */
+customElements.define("shift2family-card", class extends ShiftCalendarCard {});
+/** Name used before the card was part of Shift2Family; existing dashboards keep working. */
 customElements.define("shift-calendar-card", ShiftCalendarCard);
-customElements.define("shift-calendar-card-editor", ShiftCalendarCardEditor);
+customElements.define(EDITOR, createEditor(DEFAULTS));
 
-(window as unknown as { customCards: unknown[] }).customCards =
-  (window as unknown as { customCards: unknown[] }).customCards || [];
-(window as unknown as { customCards: unknown[] }).customCards.push({
-  type: "shift-calendar-card",
-  name: "Shift Calendar Card",
-  description: "Displays shift schedules for multiple persons imported from ICS sources.",
-  preview: false,
-  documentationURL: "https://github.com/JanFirlus/ha_schichtplan",
+const page = window as unknown as { customCards?: unknown[] };
+page.customCards = page.customCards ?? [];
+page.customCards.push({
+  type: "shift2family-card",
+  name: "Shift2Family",
+  description: stringsFor().description,
+  preview: true,
+  documentationURL: "https://github.com/JanFirlus/ha-schichtplan-card",
 });
 
 console.info(
-  `%c SHIFT-CALENDAR-CARD %c v${CARD_VERSION}`,
-  "color: white; background: #03a9f4; font-weight: 700;",
-  "color: #03a9f4; background: white; font-weight: 700;"
+  `%c SHIFT2FAMILY-CARD %c v${CARD_VERSION}`,
+  "color: #e6b95c; background: #123e40; font-weight: 700;",
+  "color: #123e40; background: #e6b95c; font-weight: 700;"
 );

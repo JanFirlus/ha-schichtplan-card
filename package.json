@@ -1,7 +1,7 @@
 {
   "name": "shift-calendar-card",
   "version": "1.0.1",
-  "description": "Lovelace card for the Shift Calendar Home Assistant integration",
+  "description": "Shift2Family card for Home Assistant dashboards",
   "license": "MIT",
   "type": "module",
   "scripts": {

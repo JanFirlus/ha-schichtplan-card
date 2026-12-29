@@ -52,28 +52,26 @@ function makeHass(eventsByPerson, { persons = [JAN], failing = new Set() } = {})
   };
 }
 
-async function mount(now, hass, config = {}) {
+async function mount(now, hass, config = {}, type = "shift-calendar-card") {
   mock.timers.enable({ apis: ["Date"], now: new Date(now) });
-  const card = new (registry.get("shift-calendar-card"))();
-  card.setConfig({ type: "custom:shift-calendar-card", persons: [], ...config });
+  const card = new (registry.get(type))();
+  card.setConfig({ type: `custom:${type}`, persons: [], ...config });
   card.hass = hass;
   await flush();
   return card;
 }
 
 const html = (card) => card.shadowRoot.innerHTML;
-const headers = (card) => [...html(card).matchAll(/<th class="[^"]*">\w+<br>([\d.]+)<\/th>/g)].map((m) => m[1]);
-const rows = (card) =>
-  html(card)
-    .split("<tbody>")[1]
-    .split("</tr>")
-    .slice(0, -1)
-    .map((row) =>
-      row
-        .split("<td")
-        .slice(2)
-        .map((td) => td.match(/class="(?:name|cell empty)">([^<]*)</)?.[1])
-    );
+const headers = (card) => [...html(card).matchAll(/<th class="day[^"]*"><span>[^<]+<br>([^<]+)<\/span>/g)].map((m) => m[1]);
+/** Text of the first entry per day, one list per person; weeks are joined. */
+function rows(card) {
+  const people = new Map();
+  for (const [, name, cells] of html(card).matchAll(/<tr><th class="person"[^>]*>([^<]*)<\/th><\/tr><tr>(.*?)<\/tr>/gs)) {
+    const days = cells.split("<td").slice(1).map((td) => td.match(/class="(?:name|cell empty|cell together)"[^>]*>([^<]*)</)?.[1]);
+    people.set(name, [...(people.get(name) ?? []), ...days]);
+  }
+  return [...people.values()];
+}
 const errorText = (card) => html(card).match(/<div class="error">([^<]*)</)?.[1];
 
 afterEach(() => mock.timers.reset());
@@ -149,4 +147,122 @@ test("does not present a failed request as days off, and retries it", async () =
   await flush();
   assert.equal(rows(card)[1][0], "Früh");
   assert.equal(errorText(card), undefined);
+});
+
+/** Answers like firlus_schichtplan 1.1.0; `plan` may be an error code. */
+function makeAppHass(plan, { installed = true, components = [], ics } = {}) {
+  const hass = ics ?? makeHass({});
+  hass.user = { is_admin: true };
+  hass.config = { components };
+  if (!ics) hass.callApi = async () => Promise.reject({ status_code: 404 });
+  hass.plans = [];
+  hass.callWS = async (msg) => {
+    if (msg.type === "manifest/get") {
+      if (!installed) throw { code: "not_found" };
+      return {};
+    }
+    hass.plans.push(msg);
+    if (typeof plan === "string") throw { code: plan };
+    return plan;
+  };
+  return hass;
+}
+const mountNew = (now, hass, config) => mount(now, hass, config, "shift2family-card");
+
+const THOMAS = {
+  id: "p1",
+  name: "Thomas",
+  entity_id: "calendar.thomas_kalender",
+  free: ["2026-12-31", "2027-01-01"],
+  items: [
+    { kind: "shift", title: "Nacht", all_day: false, start: "2026-12-29T22:00:00+01:00", end: "2026-12-30T06:00:00+01:00", location: "", note: "", color: "#4B5D9B" },
+    { kind: "shift", title: "Ruhetag", all_day: true, start: "2026-12-31", end: "2027-01-01", location: "", note: "", color: null },
+  ],
+};
+const PLAN = { persons: [THOMAS], common_free: ["2026-12-31"], updated_entity: "sensor.familie_letzte_uebertragung" };
+
+test("shows the app's plan with colors, unknown days and common days off", async () => {
+  const hass = makeAppHass(PLAN);
+  const card = await mountNew("2026-12-29T12:00", hass);
+  assert.deepEqual([hass.plans[0].start, hass.plans[0].end], ["2026-12-28", "2027-01-04"]);
+  const [thomas, together] = rows(card);
+  // Outside the maintained plan nothing is known, so it must not say "Frei"
+  assert.deepEqual(thomas, ["–", "Nacht", "Nacht", "Ruhetag", "Frei", "–", "–"]);
+  assert.deepEqual(together, [undefined, undefined, undefined, "✓", undefined, undefined, undefined]);
+  assert.match(html(card), /--c:#4B5D9B/);
+  assert.match(html(card), /continued/);
+
+  card.setConfig({ type: "custom:shift2family-card", show_free_days: false, show_common_free: false });
+  assert.deepEqual(rows(card), [["–", "Nacht", "Nacht", "", "", "–", "–"]]);
+});
+
+test("reloads as soon as the app has sent a new plan", async () => {
+  const hass = makeAppHass(PLAN);
+  const card = await mountNew("2026-12-29T12:00", hass);
+  card.hass = hass;
+  await flush();
+  assert.equal(hass.plans.length, 1);
+  card.hass = { ...hass, states: { [PLAN.updated_entity]: { last_updated: "later" } } };
+  await flush();
+  assert.equal(hass.plans.length, 2);
+});
+
+test("combines both sources, and the old card type stays with ICS", async () => {
+  const early = shift("Früh", "2026-12-28T06:00", "2026-12-28T14:00");
+  const build = () => makeAppHass({ ...PLAN, common_free: null }, { ics: makeHass({ jan: [early] }) });
+  const both = await mountNew("2026-12-29T12:00", build());
+  assert.deepEqual(rows(both).map((r) => r[0]), ["–", "Früh"]);
+  mock.timers.reset();
+  const filtered = await mountNew("2026-12-29T12:00", build(), { persons: ["jan"] });
+  assert.deepEqual(rows(filtered).map((r) => r[0]), ["Früh"]);
+  mock.timers.reset();
+  const hass = build();
+  const old = await mount("2026-12-29T12:00", hass);
+  assert.deepEqual(rows(old).map((r) => r[0]), ["Früh"]);
+  assert.equal(hass.plans.length, 0);
+});
+
+test("guides through the setup depending on what is missing", async () => {
+  const cases = [
+    [makeAppHass("unknown_command", { installed: false }), /noch nicht installiert/],
+    [makeAppHass("unknown_command"), /dashboard\/add\?domain=firlus_schichtplan/],
+    [makeAppHass("unknown_command", { components: ["firlus_schichtplan"] }), /zu alt/],
+    [makeAppHass({ ...PLAN, persons: [] }), /erste Plan fehlt/],
+    [makeAppHass("not_found"), /dashboard\/add\?domain=shift_calendar/],
+  ];
+  for (const [hass, expected] of cases) {
+    const card = await mountNew("2026-12-29T12:00", hass);
+    assert.match(html(card), expected);
+    mock.timers.reset();
+  }
+  // Without administrator rights the links would lead nowhere
+  const hass = makeAppHass("not_found");
+  hass.user.is_admin = false;
+  assert.doesNotMatch(html(await mountNew("2026-12-29T12:00", hass)), /domain=/);
+});
+
+test("a source that fails is reported instead of asking for a new setup", async () => {
+  const hass = makeAppHass("home_assistant_error");
+  hass.callApi = async () => Promise.reject({ status_code: 500 });
+  const card = await mountNew("2026-12-29T12:00", hass);
+  assert.doesNotMatch(html(card), /class="tile"/);
+  assert.match(errorText(card), /Shift2Family/);
+});
+
+test("steps whole weeks when the period is not a multiple of a week", async () => {
+  const card = await mount("2026-12-29T12:00", makeHass({}), { days: 10 });
+  card._onNav(-1);
+  await flush();
+  assert.equal(headers(card)[0], "21.12.");
+});
+
+test("titles from a calendar cannot inject markup", async () => {
+  const evil = { ...shift('<img src=x onerror="1">', "2026-12-28T06:00", "2026-12-28T14:00"), color: 'red;"><script>' };
+  const card = await mount("2026-12-28T12:00", makeHass({ jan: [evil] }));
+  assert.doesNotMatch(html(card), /<img src=x|<script>/);
+});
+
+test("options left empty fall back to their defaults", async () => {
+  const card = await mount("2026-12-29T12:00", makeHass({}), { days: null, start_of_week: null, persons: undefined });
+  assert.equal(headers(card).length, 7);
 });
