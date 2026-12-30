@@ -12,7 +12,7 @@ import { loadSource, sourcesOf } from "./sources";
 import { fill, languageOf, stringsFor } from "./strings";
 import type { CardConfig, Entry, HomeAssistant, Person, SourceResult } from "./types";
 
-const CARD_VERSION = "1.0.1";
+const CARD_VERSION = "1.1.0";
 /** Pause before something that failed or is not set up yet is requested again. */
 const RETRY_MS = 30 * 1000;
 /** Changes further ahead do not touch the state of a calendar entity, so look now and then. */
