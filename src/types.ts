@@ -8,7 +8,7 @@ export interface HomeAssistant {
   callWS<T>(message: Record<string, unknown>): Promise<T>;
 }
 
-/** "app": plans sent by the Shift2Family app, "ics": plans imported by Shift Calendar. */
+/** "app": plans sent by the Shift2Family app, "ics": plans imported by Shift2Family ICS. */
 export type SourceId = "app" | "ics";
 
 export interface ClickAction {

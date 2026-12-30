@@ -11,7 +11,7 @@ The card reads from two sources, separately or together:
 | Source | What it shows | Integration |
 |---|---|---|
 | **Shift2Family app** (Plus or Family) | Shifts and events with the colors from the app; with Family also other people and the days everyone is free | `firlus_schichtplan` 1.1.0 or later |
-| **ICS calendar or text** | Plans imported from a calendar link, an `.ics` file or pasted text, or entered by hand | [Shift Calendar](https://github.com/JanFirlus/ha_schichtplan) |
+| **ICS calendar or text** | Plans imported from a calendar link, an `.ics` file or pasted text, or entered by hand | [Shift2Family ICS](https://github.com/JanFirlus/ha_schichtplan) |
 
 It is available in German, English, French, Spanish and Italian and follows the
 language, time format and theme of Home Assistant.
@@ -48,7 +48,7 @@ shows what is missing for each source and links to the next step.
 
 ### ICS calendar or text
 
-1. Install [Shift Calendar](https://github.com/JanFirlus/ha_schichtplan#installation)
+1. Install [Shift2Family ICS](https://github.com/JanFirlus/ha_schichtplan#installation)
    and restart Home Assistant.
 2. Choose **Set up** in the card. The guide asks for the person and the source,
    checks the plan and shows what it found before anything is saved.
