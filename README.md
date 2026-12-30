@@ -18,15 +18,25 @@ language, time format and theme of Home Assistant.
 
 ## Installation
 
-### Via HACS (recommended)
+### Home Assistant 2026.11 or later: Marketplace
 
-1. HACS → ⋮ → Custom repositories → add
-   `https://github.com/JanFirlus/ha-schichtplan-card` as type **Dashboard**.
-2. Install **Shift2Family Card**.
-3. If it isn't picked up automatically, add the resource under
-   **Settings → Dashboards → ⋮ → Resources**: URL
-   `/hacsfiles/ha-schichtplan-card/shift-calendar-card.js`, type
-   **JavaScript module**.
+HACS is built into Home Assistant as the **Marketplace** since 2026.11.
+
+[![Open in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=JanFirlus&repository=ha-schichtplan-card&category=plugin)
+
+Or open **Settings › Marketplace › Add from link** and enter
+`https://github.com/JanFirlus/ha-schichtplan-card`. Home Assistant asks for a
+GitHub connection the first time. Then install **Shift2Family Card**.
+
+### Home Assistant 2026.10 or earlier: HACS
+
+HACS → ⋮ → Custom repositories → add `https://github.com/JanFirlus/ha-schichtplan-card`
+as type **Dashboard**, then install **Shift2Family Card**.
+
+### If the card is not found
+
+Add the resource under **Settings → Dashboards → ⋮ → Resources**: URL
+`/hacsfiles/ha-schichtplan-card/shift-calendar-card.js`, type **JavaScript module**.
 
 ### Manual
 
