@@ -10,7 +10,7 @@ The card reads from two sources, separately or together:
 
 | Source | What it shows | Integration |
 |---|---|---|
-| **Shift2Family app** (Plus or Family) | Shifts and events with the colors from the app; with Family also other people and the days everyone is free | `firlus_schichtplan` 1.1.0 or later |
+| **Shift2Family app** (Plus or Family) | Shifts and events with the colors from the app; with Family also other people and the days everyone is free | [Shift2Family](https://github.com/JanFirlus/ha-shift2family) 1.1.0 or later |
 | **ICS calendar or text** | Plans imported from a calendar link, an `.ics` file or pasted text, or entered by hand | [Shift2Family ICS](https://github.com/JanFirlus/ha_schichtplan) |
 
 It is available in German, English, French, Spanish and Italian and follows the
@@ -40,9 +40,12 @@ shows what is missing for each source and links to the next step.
 
 ### Shift2Family app
 
-1. Copy the integration folder `firlus_schichtplan`, which comes with the app
-   project, to `config/custom_components/` and restart Home Assistant.
-2. Choose **Set up** in the card and copy the address shown there.
+The app is **currently in testing** and not yet in the App Store.
+
+1. Install the integration
+   [Shift2Family](https://github.com/JanFirlus/ha-shift2family#installation) and
+   restart Home Assistant.
+2. Choose **Set up** in the card, copy the address shown there and confirm with **OK**.
 3. In the app, open **Settings › Home Assistant**, paste the address and tap
    **Connect and test**.
 
