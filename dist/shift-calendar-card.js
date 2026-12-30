@@ -349,7 +349,7 @@ var INTEGRATIONS = {
     icon: "mdi:cellphone-arrow-down"
   },
   ics: {
-    name: "Shift Calendar",
+    name: "Shift2Family ICS",
     docs: "https://github.com/JanFirlus/ha_schichtplan#installation",
     icon: "mdi:calendar-import"
   }
